@@ -121,6 +121,12 @@ jobs:
           "w.addEventListener('statechange',function(ev){if(ev.detail&&ev.detail.state==='verified'&&!sentO){sentO=1;post('ok')}})}}" +
           "new MutationObserver(watch).observe(document,{childList:true,subtree:true});watch();" +
           "document.addEventListener('playing',function(){post('playing')},true);" +
+          "var sentS={};function give(u){if(!u)return;try{u=new URL(u,location.href).href}catch(e){return}if(!/^https?:/i.test(u)||sentS[u])return;sentS[u]=1;try{window.top.postMessage({nx:'src',url:u,ref:location.origin+'/'},'*')}catch(e){}}" +
+          "function cand(u){if(u&&/\\.m3u8(\\?|#|$)/i.test(String(u)))give(String(u))}" +
+          "try{var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{cand(u)}catch(e){}return xo.apply(this,arguments)}}catch(e){}" +
+          "try{var fo=window.fetch;if(fo)window.fetch=function(i){try{cand(typeof i==='string'?i:i&&i.url)}catch(e){}return fo.apply(this,arguments)}}catch(e){}" +
+          "function vsrc(e){var v=e.target;if(!v||v.tagName!=='VIDEO')return;var s=v.currentSrc||v.src||'';if(/\\.m3u8/i.test(s))give(s);else if(/^https?:/i.test(s)&&v.duration>240)give(s)}" +
+          "document.addEventListener('loadstart',vsrc,true);document.addEventListener('loadedmetadata',vsrc,true);" +
           "}catch(e){}})();";
 
             private static boolean isAd(String host) {

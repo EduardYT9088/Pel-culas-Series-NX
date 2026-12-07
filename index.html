@@ -940,7 +940,7 @@ addEventListener("resize",()=>{if(P.el.classList.contains("on"))fixRot()});
 async function playFrom(i,startAt,skip){
   const my=++P.tok;
   teardown();spin(true,"Buscando la mejor fuente…");
-  P.skip=skip||new Set();P.cache=P.cache||{};
+  P.skip=skip||new Set();P.cache=P.cache||{};P.startAt=startAt||0;
   // como en Animes Nexora: se buscan TODOS los servidores a la vez y se prueban en orden;
   // el reproductor web (iframe) queda solo como último recurso
   const jobs=[];
@@ -973,7 +973,7 @@ async function playFrom(i,startAt,skip){
   // como Animes Nexora: si un servidor pide verificación (Voe), se abre solo su reproductor web
   const vb=bestEmbed(i),vh=(()=>{try{return new URL(vb.embedUrl).hostname.replace(/^www\./,"")}catch(e){return""}})();
   if(vb&&DG.some(x=>(x.startsWith(vh+":")||x.startsWith(vb.name+":"))&&/verificación/.test(x))){
-    embedFallback(vb);toast("Toca «No soy un robot» y luego el botón de play");return;
+    embedFallback(vb);toast("Marca la casilla y el video pasará al reproductor de la app");return;
   }
   playError(i);
 }
@@ -996,11 +996,35 @@ function bestEmbed(i){
 function verifOn(){if(!P.el.classList.contains("emb"))return;P.el.classList.add("verif");spin(false)}
 function verifOff(){if(!P.el.classList.contains("verif"))return;P.el.classList.remove("verif");showUI(true)}
 // la página del reproductor web (dentro de la app) avisa cuando muestra su verificación y cuando ya reproduce
-addEventListener("message",e=>{const m=e.data&&e.data.nx;if(!m||!P.el.classList.contains("emb"))return;if(m==="altcha")verifOn();else if(m==="ok"||m==="playing")verifOff()});
-$("#vcancel").onclick=()=>{verifOff();history.back()};
-$("#vsrc").onclick=()=>{verifOff();$("#psrv").click()};
+addEventListener("message",e=>{const m=e.data&&e.data.nx;if(!m||!P.el.classList.contains("emb"))return;
+  if(m==="altcha")verifOn();else if(m==="ok"||m==="playing")verifOff();
+  else if(m==="src"&&typeof e.data.url==="string")takeOver(e.data.url,e.data.ref)});
+// Todo en el reproductor de la app: cuando la página del servidor entrega el enlace (después de
+// la verificación que hace la persona), la app lo toma y lo reproduce ella misma
+async function takeOver(url,ref){
+  const srv=P.embSrv;P.capBad=P.capBad||new Set();P.capQ=P.capQ||[];
+  if(!/^https?:/i.test(url)||P.capBad.has(url)||!srv)return;
+  P.capQ.push([url,ref]);if(P.taking)return;P.taking=true;
+  try{
+    while(P.capQ.length&&P.el.classList.contains("emb")){
+      const [u,r]=P.capQ.shift();if(P.capBad.has(u))continue;
+      const my=++P.tok;spin(true,"Pasando al reproductor de la app…");
+      const full=/\.m3u8(\?|$)/i.test(u)&&r?withRef(u,r):u;
+      // la página del servidor sigue detrás mientras se prueba; solo se quita si el video funciona aquí
+      const ok=await attach(full,P.startAt||0,my,srv);
+      if(my!==P.tok)return;
+      if(ok){
+        $$("iframe",P.el).forEach(n=>{try{n.removeAttribute("src")}catch(e){}n.remove()});
+        P.el.classList.remove("emb","verif");P.capQ=[];
+        P.cache[srv.embedUrl]={url:full,t:Date.now()};P.idx=Math.max(0,P.list.indexOf(srv));
+        $("#psrvb").textContent=srv.name;spin(false);showUI(true);return;
+      }
+      P.capBad.add(u);spin(false);
+    }
+  }finally{P.taking=false}
+}
 function embedFallback(srv){
-  P.tok++;teardown();spin(false);
+  P.tok++;teardown();spin(false);P.embSrv=srv;P.capQ=[];
   P.el.classList.add("emb");$("#psrvb").textContent=srv.name+" · embebido";
   const f=document.createElement("iframe");f.src=srv.embedUrl;f.allow="autoplay; fullscreen; encrypted-media; picture-in-picture";f.setAttribute("allowfullscreen","");
   // NUNCA sandbox (como en Animes Nexora): StreamWish, Voe y otros lo detectan y muestran
