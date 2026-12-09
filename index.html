@@ -307,20 +307,22 @@ const UAFF="Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:143.0) Gecko/20100101 F
 const DEF_DOM="https://www.pelisplushd.la";
 const BASE=()=>(S.dom||DEF_DOM).replace(/\/+$/,"");
 const CAPH=(window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp)||null;
-async function http(url,{referer,ua=UA,ms=15000}={}){
+async function http(url,{referer,ua=UA,ms=15000,full=false}={}){
   const h={"Accept":"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8","Accept-Language":"es-ES,es;q=0.9,en;q=0.8","User-Agent":ua};
   if(referer)h.Referer=referer;
   if(CAPH){ // red nativa: sin CORS
     const ct=Math.max(ms,15000),rt=Math.max(ms,20000); // como Animes Nexora: la red móvil a veces tarda en conectar
     const r=await Promise.race([CAPH.get({url,headers:h,responseType:"text",connectTimeout:ct,readTimeout:rt}),new Promise((_,j)=>setTimeout(()=>j(Object.assign(new Error("tardó demasiado en responder"),{name:"AbortError"})),ct+rt))]);
     if(r.status<200||r.status>=400)throw new Error("HTTP "+r.status);
-    return typeof r.data==="string"?r.data:JSON.stringify(r.data);
+    const tx=typeof r.data==="string"?r.data:JSON.stringify(r.data);
+    return full?{text:tx,url:r.url||url,headers:r.headers||{}}:tx;
   }
   const c=new AbortController(),to=setTimeout(()=>c.abort(),ms);
   try{
     const r=await fetch(url,{headers:h,signal:c.signal});
     if(!r.ok)throw new Error("HTTP "+r.status);
-    return await r.text();
+    const tx=await r.text();
+    return full?{text:tx,url:r.url||url,headers:Object.fromEntries(r.headers.entries())}:tx;
   }finally{clearTimeout(to)}
 }
 const dom=h=>new DOMParser().parseFromString(h,"text/html");
@@ -492,18 +494,48 @@ const DG=[];const dg=t=>{try{DG.push(t);if(DG.length>40)DG.shift()}catch(e){}};
 if(!Promise.any)Promise.any=ps=>new Promise((res,rej)=>{const a=[...ps];let n=0;if(!a.length)return rej(new Error("vacío"));a.forEach(p=>Promise.resolve(p).then(res,()=>{if(++n===a.length)rej(new Error("todos fallaron"))}))});
 // prueba todas las direcciones a la vez y se queda con la primera que dé video
 async function rStreamwish(u,direct){
-  const tries=[...new Set(direct==="vh"?[u,...vhMirrors(u)]:direct?[u]:[...swMirrors(u),u])];
+  const tries=[...new Set(direct==="vh"?[u,...vhMirrors(u)]:(direct||isVs(u))?[u]:[...swMirrors(u),u])];
   const lbl=(()=>{try{return new URL(u).hostname.replace(/^www\./,"")}catch(e){return "servidor"}})();
   const errs=[];
   try{return await Promise.any(tries.map(p=>swPage(p).then(r=>r||Promise.reject(0),e=>{errs.push(e&&e.message||"sin conexión");return Promise.reject(e)})))}
   catch(e){
-    const why=errs.find(x=>/verificación|enlace/.test(x))||(errs.length?"ningún espejo conectó":"sin enlace de video");
+    const why=errs.find(x=>/borrado/.test(x))||errs.find(x=>/verificación|enlace/.test(x))||(errs.length?"ningún espejo conectó":"sin enlace de video");
     dg(lbl+": "+why);return null;
   }
 }
+// StreamWish ahora manda los videos a su reproductor nuevo (vsembed / turboembed), que no se deja
+// meter en otra app: se le pide el video igual que lo hace ese reproductor
+const VS_HOSTS=["vsembed.com","turboembed.com"];
+const isVs=u=>{try{return VS_HOSTS.includes(new URL(u).hostname.replace(/^www\./,""))}catch(e){return false}};
+async function vsCrypt(text,host,dec){
+  const hx=t=>new Uint8Array((t.match(/../g)||[]).map(b=>parseInt(b,16)));
+  const key=await crypto.subtle.importKey("raw",hx("1d54a1d53c1d56e1d6811d53c1d6831d"),{name:"AES-CBC"},false,["encrypt","decrypt"]);
+  const iv=hx(("1f5101f5dd1f5111f6aa1f6e126a1"+[...new TextEncoder().encode(host)].map(b=>b.toString(16).padStart(2,"0")).join("")).slice(0,32).padEnd(32,"0"));
+  if(dec)return new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-CBC",iv},key,hx(text.trim())));
+  return [...new Uint8Array(await crypto.subtle.encrypt({name:"AES-CBC",iv},key,new TextEncoder().encode(text)))].map(b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function vsSource(page){
+  const p=new URL(page),origin=p.origin,code=p.pathname.split("/").filter(Boolean).pop();
+  if(!code)throw new Error("enlace no válido");
+  const j=JSON.parse(await http(origin+"/api/stream?s="+encodeURIComponent(code)+"&ld=1",{referer:page,ms:12000}));
+  if(!j||!j.data)throw new Error("el video fue borrado");
+  const r=await http(origin+"/api/stream/tracking?c="+(await vsCrypt(code,p.hostname))+"&ld=1",{referer:page,ms:12000,full:true});
+  const hk=Object.keys(r.headers||{}).find(k=>k.toLowerCase()==="x-tracking");
+  if(!hk)throw new Error("sin enlace de video");
+  const st=(JSON.parse(await vsCrypt(r.headers[hk],p.hostname,true))||{}).stream||{};
+  const ref=origin+"/",ls=[];
+  if(st.tiktok)ls.push(st.tiktok);
+  if(st.hls)ls.push(withRef(st.hls,ref));
+  if(!ls.length)throw new Error("sin enlace de video");
+  ALTS.set(ls[0],ls.slice(1));return ls[0];
+}
 async function swPage(page){
   {
-    let html=await http(page,{ua:UAFF,referer:page,ms:9000});
+    if(isVs(page))return vsSource(page);
+    const res=await http(page,{ua:UAFF,referer:page,ms:9000,full:true});
+    if(isVs(res.url))return vsSource(res.url);
+    let html=res.text;
+    {const m=html.match(/https?:\/\/(?:www\.)?(?:vsembed|turboembed)\.com\/[^"'\s<>]+/i);if(m&&!/hls[1-4]|sources\s*:/i.test(html))return vsSource(m[0])}
     const texts=[];
     html.split(/<script/i).forEach(b=>{if(/eval\(function\(p,a,c,k,e,d\)/.test(b)){const un=unpack(b.slice(b.indexOf("eval(function(p,a,c,k,e,d)")));if(un)texts.push(un)}});
     texts.push(html);
@@ -573,7 +605,7 @@ async function resolveEmbed(u){
     let r=null;
     const lb=host||"servidor",fail=e=>{dg(lb+": "+((e&&e.message)||"error"));return null};
     if(/voe/i.test(host)){r=await rVoe(u).catch(fail);if(!r)return null} // Voe: si su extractor falla, el genérico tampoco sirve
-    else if(/wish|awish|playnix|medix|niramirus|kravaxxa|davioad|haxlopp|tryzendm|dumbalag|dhcplay|hglink|hgcloud|hgplay|hglamioz|hanerix|audinifer|vibuxer/i.test(host))r=await rStreamwish(u).catch(fail);
+    else if(/wish|awish|playnix|medix|niramirus|kravaxxa|davioad|haxlopp|tryzendm|dumbalag|dhcplay|hglink|hgcloud|hgplay|hglamioz|hanerix|audinifer|vibuxer|vsembed|turboembed|uasopt|gradehgplus|hgbazooka/i.test(host))r=await rStreamwish(u).catch(fail);
     else if(/vidhide|filelions|[mad]lions|callistanise|minochinos|morencius|smoothpre|dhtpre|peytonepre|movearnpre|mivalyo|dinisglows|dingtezuni|ryderjet/i.test(host)){r=await rStreamwish(u,"vh").catch(fail);if(!r)return null}
     else if(VIDARA_RX.test(host)){r=await rVidara(u).catch(fail);if(!r)return null}
     else if(/zilla|dropload|streamvid|vidguard|vidmoly|lulu|mixdrop/i.test(host))r=await rStreamwish(u,true).catch(fail);
@@ -991,7 +1023,8 @@ function playError(i){
 function bestEmbed(i){
   const hostOf=s=>{try{return new URL(s.embedUrl).hostname.replace(/^www\./,"")}catch(e){return""}};
   const why=s=>DG.filter(x=>x.startsWith(hostOf(s)+":")||x.startsWith(s.name+":")).join(" ");
-  return P.list.find(s=>/verificación/.test(why(s)))||P.list.find(s=>!/HTTP 404|HTTP 410/.test(why(s)))||P.list[Math.min(i,P.list.length-1)];
+  const noFrame=s=>/wish|hglink|hgcloud|hgplay|hglamioz|hanerix|audinifer|vibuxer|vsembed|turboembed|dhcplay|playnix|medix|niramirus/i.test(hostOf(s)+" "+s.name);
+  return P.list.find(s=>/verificación/.test(why(s)))||P.list.find(s=>!noFrame(s)&&!/HTTP 404|HTTP 410|borrado/.test(why(s)))||P.list.find(s=>!/HTTP 404|HTTP 410|borrado/.test(why(s)))||P.list[Math.min(i,P.list.length-1)];
 }
 function verifOn(){if(!P.el.classList.contains("emb"))return;P.el.classList.add("verif");spin(false)}
 function verifOff(){if(!P.el.classList.contains("verif"))return;P.el.classList.remove("verif");showUI(true)}
