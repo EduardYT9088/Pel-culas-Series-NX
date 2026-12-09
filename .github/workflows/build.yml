@@ -81,7 +81,17 @@ jobs:
           cat > $d/MainActivity.java <<'EOF2'
           package com.tramoya.app;
 
+          import android.os.Build;
           import android.os.Bundle;
+          import android.view.View;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
           import android.webkit.CookieManager;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebResourceResponse;
@@ -140,10 +150,67 @@ jobs:
               return false;
             }
 
+            // ---- pantalla completa real en el reproductor: sin barra de hora/batería, sin barra de abajo
+            //      y usando también la zona de la cámara ----
+            private boolean immersiveOn = false;
+
+            public class NxSys {
+              @JavascriptInterface
+              public void immersive(final boolean on) {
+                runOnUiThread(new Runnable() { public void run() { setImmersive(on); } });
+              }
+            }
+
+            private void setImmersive(boolean on) {
+              immersiveOn = on;
+              Window w = getWindow();
+              View decor = w.getDecorView();
+              if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.layoutInDisplayCutoutMode = on
+                  ? (Build.VERSION.SDK_INT >= 30 ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES)
+                  : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                w.setAttributes(lp);
+              }
+              WindowCompat.setDecorFitsSystemWindows(w, !on);
+              WindowInsetsControllerCompat c = WindowCompat.getInsetsController(w, decor);
+              if (on) {
+                c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(WindowInsetsCompat.Type.systemBars());
+                w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              } else {
+                c.show(WindowInsetsCompat.Type.systemBars());
+                w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              }
+              // le dice a la app dónde está la cámara para que los botones no queden debajo
+              decor.postDelayed(new Runnable() { public void run() { sendCutout(); } }, 350);
+            }
+
+            private void sendCutout() {
+              try {
+                WebView wv = getBridge().getWebView();
+                WindowInsetsCompat ins = ViewCompat.getRootWindowInsets(getWindow().getDecorView());
+                float d = getResources().getDisplayMetrics().density;
+                int l = 0, t = 0, r = 0, b = 0;
+                if (ins != null && immersiveOn) {
+                  Insets x = ins.getInsets(WindowInsetsCompat.Type.displayCutout());
+                  l = Math.round(x.left / d); t = Math.round(x.top / d); r = Math.round(x.right / d); b = Math.round(x.bottom / d);
+                }
+                wv.evaluateJavascript("(function(s){s.setProperty('--cutl','" + l + "px');s.setProperty('--cutt','" + t + "px');s.setProperty('--cutr','" + r + "px');s.setProperty('--cutb','" + b + "px')})(document.documentElement.style)", null);
+              } catch (Throwable e) { }
+            }
+
+            @Override
+            public void onWindowFocusChanged(boolean hasFocus) {
+              super.onWindowFocusChanged(hasFocus);
+              if (hasFocus && immersiveOn) setImmersive(true);
+            }
+
             @Override
             public void onCreate(Bundle savedInstanceState) {
               super.onCreate(savedInstanceState);
               WebView wv = getBridge().getWebView();
+              wv.addJavascriptInterface(new NxSys(), "NXSys");
               wv.getSettings().setSupportMultipleWindows(false);
               // el reproductor web (Voe, etc.) necesita guardar su cookie de "no soy un robot"
               CookieManager.getInstance().setAcceptCookie(true);
