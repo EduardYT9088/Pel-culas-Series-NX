@@ -157,11 +157,11 @@ jobs:
             public class NxSys {
               @JavascriptInterface
               public void immersive(final boolean on) {
-                runOnUiThread(new Runnable() { public void run() { setImmersive(on); } });
+                runOnUiThread(new Runnable() { public void run() { nxImmersive(on); } });
               }
             }
 
-            private void setImmersive(boolean on) {
+            private void nxImmersive(boolean on) {
               immersiveOn = on;
               Window w = getWindow();
               View decor = w.getDecorView();
@@ -203,7 +203,7 @@ jobs:
             @Override
             public void onWindowFocusChanged(boolean hasFocus) {
               super.onWindowFocusChanged(hasFocus);
-              if (hasFocus && immersiveOn) setImmersive(true);
+              if (hasFocus && immersiveOn) nxImmersive(true);
             }
 
             @Override
