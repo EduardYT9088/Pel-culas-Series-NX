@@ -935,7 +935,34 @@ const E={
   },
   async resolve(q){const u=q.get("url");return{embedUrl:u,directUrl:await resolveEmbed(u),diag:DG.slice(-6)}}
 };
-async function api(path){
+// ---- direcciones alternas del catálogo: si una no responde, se prueba el resto a la vez ----
+const MIRRORS=["https://www.pelisplushd.la","https://pelisplushd.la","https://pelisplushd.to","https://www.pelisplushd.to","https://pelisplushd.mx","https://www.pelisplushd.mx","https://pelisplushd.nz","https://pelisplushd.lat","https://pelisplushd.do","https://pelisplushd.id","https://pelisplushd.video","https://pelisplus.to"];
+let mirrorJob=null,mirrorAt=0;
+function findMirror(){
+  if(mirrorJob&&Date.now()-mirrorAt<60000)return mirrorJob;
+  mirrorAt=Date.now();
+  const tried=[...new Set([BASE(),...MIRRORS])];
+  mirrorJob=Promise.any(tried.map(async d=>{
+    const r=await http(d+"/peliculas",{ms:9000,full:true});
+    if(posters(dom(r.text)).length<5)throw new Error("sin catálogo");
+    let o=d;try{o=new URL(r.url||d).origin}catch(e){}
+    return o;
+  })).then(o=>{const old=BASE();S.dom=o;ls.set("tr_dom",o);if(o!==old)toast("Conectado con "+o.replace(/^https?:\/\/(www\.)?/,""));return o})
+   .catch(()=>{throw new Error(`No pudimos conectar con el catálogo (probamos ${tried.length} direcciones)`)});
+  return mirrorJob;
+}
+const netFail=e=>e&&(e.name==="AbortError"||e instanceof TypeError||/failed to connect|timeout|tard[oó]|unable to resolve|unknownhost|connection|reset|refused|HTTP 5\d\d|HTTP 403|HTTP 52\d|sin catálogo/i.test(String(e.message||"")));
+async function api(path,retried){
+  try{return await api0(path)}
+  catch(e){
+    const p=path.split("?")[0];
+    if(retried||p==="/resolve"||!netFail(e))throw e;
+    const old=BASE();await findMirror();
+    if(BASE()===old)throw e;
+    return api(path,true);
+  }
+}
+async function api0(path){
   const [p,qs]=path.split("?"),q=new URLSearchParams(qs||"");
   try{
     if(p==="/catalog")return await E.catalog(q);
@@ -1029,8 +1056,8 @@ async function loadHome(){
   homeData={movies:get(0),series:get(1),more:get(2)};
   if(!homeData.movies.length&&!homeData.series.length&&!homeData.more.length){
     const msg=res.find(r=>r.status==="rejected")?.reason?.message||"El catálogo llegó vacío.";
-    v.innerHTML=topHome()+`<div style="padding-top:14vh">${emptyHTML(IC.wifi,"No pudimos cargar el catálogo",`${esc(msg)}. Revisa tu conexión e inténtalo de nuevo.`,`<button class="btn" id="retry">${IC.retry}Reintentar</button><button class="btn ghost" id="rset">Ajustes</button>`,"Si el problema sigue, puede que el sitio haya cambiado de dirección: cámbiala en Ajustes → Catálogo.")}</div>`;
-    bindTop();$("#retry").onclick=loadHome;$("#rset").onclick=()=>tab("set");return;
+    v.innerHTML=topHome()+`<div style="padding-top:12vh">${emptyHTML(IC.wifi,"No pudimos cargar el catálogo",`${esc(String(msg).replace(/\s*from \/[\d.]+ \(port \d+\)/,"").replace(/after \d+ms/,""))}.`,`<button class="btn" id="retry">${IC.retry}Reintentar</button><button class="btn ghost" id="rset">Ajustes</button>`,"La app ya probó otras direcciones del sitio. Si sigue fallando, puede que tu internet bloquee el sitio: cambia de wifi a datos móviles (o al revés) y toca Reintentar.")}</div>`;
+    bindTop();$("#retry").onclick=()=>{mirrorJob=null;loadHome()};$("#rset").onclick=()=>tab("set");return;
   }
   feature=homeData.movies.find(i=>i.poster)||homeData.series.find(i=>i.poster)||null;
   renderHome();
