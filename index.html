@@ -552,14 +552,53 @@ const UAFF="Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:143.0) Gecko/20100101 F
 const DEF_DOM="https://www.pelisplushd.la";
 const BASE=()=>(S.dom||DEF_DOM).replace(/\/+$/,"");
 const CAPH=(window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp)||null;
-async function http(url,{referer,ua=UA,ms=15000,full=false,fast=false}={}){
+// ---- sitios con verificación anti-robots (Cloudflare): como en Animes Nexora, se abren en un navegador interno ----
+const CFH=ls.get("tr_cf",{});
+const isCF=t=>{t=String(t||"");return t.length<150000&&/<title>\s*(just a moment|un momento|attention required)|_cf_chl_opt|cf-turnstile-wrapper|id="challenge-form"/i.test(t)};
+const cfHost=u=>{try{const h=new URL(u).host;return /pelisplus/i.test(h)?h:null}catch(e){return null}};
+const NXW=()=>!!(window.NXSys&&typeof NXSys.webGet==="function");
+const WEBQ={};let webN=0,CFLOCK=Promise.resolve(),CFBUSY=0,cfNote=null;
+window.__nxWeb=(id,r)=>{const f=WEBQ[id];if(f){delete WEBQ[id];f(r||{})}};
+async function webFetch(url,{full=false}={}){
+  const host=new URL(url).host,ck0=(CFH[host]||{}).cookie;
+  let rel;const prev=CFLOCK;CFLOCK=new Promise(r=>rel=r);await prev;CFBUSY++;
+  try{
+    // si otra verificación ya pasó mientras esperaba, se usa esa (la casilla no sale dos veces seguidas)
+    const c=CFH[host];
+    if(c&&c.cookie&&c.cookie!==ck0&&!c.web){try{return await http(url,{full,noweb:true,ms:12000})}catch(e){}}
+    if(cfNote)cfNote(!(c&&c.web));
+    const id="w"+(++webN);
+    const r=await new Promise(res=>{WEBQ[id]=res;try{NXSys.webGet(id,url,120000,3500,"Verificación rápida\nToca la casilla para entrar al catálogo")}catch(e){delete WEBQ[id];res({error:String(e.message||e)})}});
+    if(cfNote)cfNote(false);
+    if(r.error==="cancelado")throw new Error("Verificación cancelada");
+    if(!r.data||isCF(r.data))throw Object.assign(new Error("No se pudo pasar la verificación anti-robots"+(r.error?" ("+r.error+")":"")),{cf:1});
+    CFH[host]={...(CFH[host]||{}),ua:r.ua||UA,cookie:r.cookie||"",t:Date.now()};ls.set("tr_cf",CFH);
+    return full?{text:r.data,url:r.url&&/^https?:/.test(r.url)?r.url:url,headers:{}}:r.data;
+  }finally{CFBUSY--;rel()}
+}
+async function http(url,opt={}){
+  const ch=cfHost(url),ck=ch&&CFH[ch];
+  if(ch&&!opt.noweb&&ck&&ck.web&&NXW())return webFetch(url,opt); // la conexión directa no sirve con este sitio: todo por el navegador interno
+  const o=ck&&ck.cookie?{...opt,ua:ck.ua,cookie:ck.cookie}:opt;
+  try{return await http1(url,o)}
+  catch(e){
+    if(!ch||!e.cf)throw e;
+    if(opt.noweb||!NXW())throw e;
+    // la cookie de verificación es reciente y aun así bloquea: desde ahora este sitio va por el navegador interno
+    if(ck&&ck.cookie&&Date.now()-(ck.t||0)<20*60000){ck.web=true;ls.set("tr_cf",CFH)}
+    return webFetch(url,opt);
+  }
+}
+async function http1(url,{referer,ua=UA,ms=15000,full=false,fast=false,cookie}={}){
   const h={"Accept":"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8","Accept-Language":"es-ES,es;q=0.9,en;q=0.8","User-Agent":ua};
   if(referer)h.Referer=referer;
+  if(cookie)h.Cookie=cookie;
   if(CAPH){ // red nativa: sin CORS
     const ct=fast?ms:Math.max(ms,15000),rt=fast?ms+4000:Math.max(ms,20000); // como Animes Nexora: la red móvil a veces tarda en conectar
     const r=await Promise.race([CAPH.get({url,headers:h,responseType:"text",connectTimeout:ct,readTimeout:rt}),new Promise((_,j)=>setTimeout(()=>j(Object.assign(new Error("tardó demasiado en responder"),{name:"AbortError"})),ct+rt))]);
-    if(r.status<200||r.status>=400)throw new Error("HTTP "+r.status);
     const tx=typeof r.data==="string"?r.data:JSON.stringify(r.data);
+    if(cfHost(url)&&isCF(tx))throw Object.assign(new Error("challenge (HTTP "+r.status+")"),{cf:1});
+    if(r.status<200||r.status>=400)throw new Error("HTTP "+r.status);
     return full?{text:tx,url:r.url||url,headers:r.headers||{}}:tx;
   }
   const c=new AbortController(),to=setTimeout(()=>c.abort(),ms);
@@ -936,7 +975,7 @@ const E={
   async resolve(q){const u=q.get("url");return{embedUrl:u,directUrl:await resolveEmbed(u),diag:DG.slice(-6)}}
 };
 // ---- direcciones alternas del catálogo: si una no responde, se prueba el resto a la vez ----
-const MIRRORS=["https://www.pelisplushd.la","https://pelisplushd.la","https://pelisplushd.to","https://www.pelisplushd.to","https://pelisplushd.mx","https://www.pelisplushd.mx","https://pelisplushd.nz","https://pelisplushd.lat","https://pelisplushd.do","https://pelisplushd.id","https://pelisplushd.video","https://pelisplus.to"];
+const MIRRORS=["https://www.pelisplushd.la","https://pelisplushd.la","https://pelisplushd.to","https://www.pelisplushd.to","https://pelisplushd.mx","https://www.pelisplushd.mx","https://pelisplushd.nz","https://pelisplushd.lat","https://pelisplushd.do","https://pelisplushd.id","https://pelisplushd.video","https://pelisplus.to","https://pelisplushd.ms"];
 let mirrorJob=null,mirrorAt=0,mirrorLog=[];
 // motivo corto y entendible de cada intento
 const whyNet=(e,html)=>{const m=String(e&&e.message||e||"");
@@ -951,15 +990,26 @@ function findMirror(){
   if(mirrorJob&&Date.now()-mirrorAt<60000)return mirrorJob;
   mirrorAt=Date.now();
   const tried=[...new Set([BASE(),...MIRRORS])];
-  mirrorLog=[];
-  mirrorJob=Promise.any(tried.map(async d=>{
+  mirrorLog=[];const cfList=[];
+  const probe=async(d,web)=>{
     const host=d.replace(/^https?:\/\//,"");
-    let r;try{r=await http(d+"/peliculas",{ms:7000,full:true,fast:true})}catch(e){mirrorLog.push([host,whyNet(e)]);throw e}
-    if(posters(dom(r.text)).length<5){mirrorLog.push([host,/cf-challenge|just a moment|cf_chl|captcha/i.test(r.text)?"pide verificación anti-robots":"responde, pero no es el catálogo"]);throw new Error("sin catálogo")}
+    let r;try{r=await http(d+"/peliculas",web?{ms:15000,full:true}:{ms:7000,full:true,fast:true,noweb:true})}
+    catch(e){if(e.cf&&!web){cfList.push(d);mirrorLog.push([host,"pide verificación anti-robots"])}else mirrorLog.push([host,web?(/cancelad/.test(e.message)?"cancelaste la verificación":"verificación: "+whyNet(e)):whyNet(e)]);throw e}
+    if(posters(dom(r.text)).length<5){mirrorLog.push([host,isCF(r.text)?"pide verificación anti-robots":web?"pasó la verificación, pero la página es distinta":"responde, pero no es el catálogo"]);throw new Error("sin catálogo")}
     let o=d;try{o=new URL(r.url||d).origin}catch(e){}
     return o;
-  })).then(o=>{const old=BASE();S.dom=o;ls.set("tr_dom",o);if(o!==old)toast("Conectado con "+o.replace(/^https?:\/\/(www\.)?/,""));return o})
-   .catch(()=>{throw new Error(`No pudimos conectar con el catálogo (probamos ${tried.length} direcciones)`)});
+  };
+  mirrorJob=Promise.any(tried.map(d=>probe(d,false))).catch(async e=>{
+    // ninguna abrió directo: las que piden verificación se abren en el navegador interno (sale la casilla)
+    if(!cfList.length||!NXW())throw e;
+    const seen=new Set();
+    for(const d of cfList.sort((a,b)=>/\/\/www\./.test(a)-/\/\/www\./.test(b))){
+      const k=d.replace(/\/\/www\./,"//");if(seen.has(k))continue;seen.add(k);
+      try{return await probe(d,true)}catch(x){if(/cancelad/.test(x.message))throw x}
+    }
+    throw e;
+  }).then(o=>{const old=BASE();S.dom=o;ls.set("tr_dom",o);if(o!==old)toast("Conectado con "+o.replace(/^https?:\/\/(www\.)?/,""));return o})
+   .catch(x=>{throw new Error(/cancelad/.test(x&&x.message)?"Cancelaste la verificación del catálogo":`No pudimos conectar con el catálogo (probamos ${tried.length} direcciones)`)});
   return mirrorJob;
 }
 const netFail=e=>e&&(e.name==="AbortError"||e instanceof TypeError||/failed to connect|timeout|tard[oó]|unable to resolve|unknownhost|connection|reset|refused|HTTP 5\d\d|HTTP 403|HTTP 52\d|sin catálogo/i.test(String(e.message||"")));
@@ -973,7 +1023,9 @@ function api(path){
     const ok=v=>{if(!done){done=true;clearTimeout(t);res(v)}};
     const bad=e=>{if(!done){done=true;clearTimeout(t);rej(e)}};
     const startMirror=()=>{
-      if(mirStarted||done)return;mirStarted=true;
+      if(mirStarted||done)return;
+      if(CFBUSY){setTimeout(startMirror,1500);return} // estás verificando: no se prueban otras direcciones mientras tanto
+      mirStarted=true;
       const old=BASE();if(mirrorNote)mirrorNote();
       findMirror().then(()=>{
         if(done)return;
@@ -1076,9 +1128,10 @@ async function loadHome(){
   bindTop();
   v.insertAdjacentHTML("beforeend",`<p class="dim" id="hstat" style="text-align:center;padding:26px var(--gut);font-size:13.5px;font-weight:600"></p>`);
   mirrorNote=()=>{const h=$("#hstat");if(h)h.textContent="El sitio tarda en responder… probando otras direcciones del catálogo"};
+  cfNote=on=>{const h=$("#hstat");if(h)h.textContent=on?"El sitio pide comprobar que eres una persona… si aparece la casilla, tócala":"Verificado ✓ Cargando el catálogo…"};
   const slow=setTimeout(()=>{const h=$("#hstat");if(h&&!h.textContent)h.textContent="Conectando con el catálogo…"},3000);
   const res=await Promise.allSettled([api("/catalog?type=movie&page=1"),api("/catalog?type=series&page=1"),api("/catalog?type=movie&page=2")]);
-  clearTimeout(slow);mirrorNote=null;
+  clearTimeout(slow);mirrorNote=null;cfNote=null;
   const get=i=>res[i].status==="fulfilled"?reg(res[i].value.items||[]):[];
   homeData={movies:get(0),series:get(1),more:get(2)};
   if(!homeData.movies.length&&!homeData.series.length&&!homeData.more.length){

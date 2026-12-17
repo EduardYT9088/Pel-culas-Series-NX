@@ -102,6 +102,20 @@ jobs:
           import com.getcapacitor.BridgeWebViewClient;
           import java.io.ByteArrayInputStream;
           import java.util.Collections;
+          import android.graphics.Bitmap;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.ViewGroup;
+          import android.webkit.WebSettings;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.HashMap;
 
           public class MainActivity extends BridgeActivity {
             // redes de anuncios: no se cargan dentro de la app (tampoco dentro del reproductor web)
@@ -156,6 +170,14 @@ jobs:
 
             public class NxSys {
               @JavascriptInterface
+              public void webGet(final String id, final String url, final int tmo, final int quiet, final String msg) {
+                runOnUiThread(new Runnable() { public void run() { webGetStart(id, url, tmo, quiet, msg); } });
+              }
+              @JavascriptInterface
+              public void webCancel(final String id) {
+                runOnUiThread(new Runnable() { public void run() { Runnable r = webCancels.get(id); if (r != null) r.run(); } });
+              }
+              @JavascriptInterface
               public void immersive(final boolean on) {
                 runOnUiThread(new Runnable() { public void run() { nxImmersive(on); } });
               }
@@ -198,6 +220,117 @@ jobs:
                 }
                 wv.evaluateJavascript("(function(s){s.setProperty('--cutl','" + l + "px');s.setProperty('--cutt','" + t + "px');s.setProperty('--cutr','" + r + "px');s.setProperty('--cutb','" + b + "px')})(document.documentElement.style)", null);
               } catch (Throwable e) { }
+            }
+
+            // ---- navegador interno para sitios con verificación anti-robots (Cloudflare) ----
+            // Abre la página detrás de la app; si la verificación no pasa sola en unos segundos,
+            // se muestra a pantalla completa para que toques la casilla. Devuelve el HTML a la app.
+            private final HashMap<String, Runnable> webCancels = new HashMap<>();
+            private interface Fin { void accept(String err); }
+
+            private int px(int dp) { return (int) (dp * getResources().getDisplayMetrics().density + 0.5f); }
+
+            private void webReply(String id, JSONObject r) {
+              try { getBridge().getWebView().evaluateJavascript("window.__nxWeb&&window.__nxWeb(" + JSONObject.quote(id) + "," + r.toString() + ")", null); } catch (Throwable e) { }
+            }
+
+            private void webGetStart(final String id, final String url, final int tmo, final int quiet, final String msg) {
+              try {
+                final ViewGroup root = (ViewGroup) findViewById(android.R.id.content);
+                final LinearLayout box = new LinearLayout(this);
+                box.setOrientation(LinearLayout.VERTICAL); box.setBackgroundColor(0xFF0C0A14);
+                final LinearLayout bar = new LinearLayout(this);
+                bar.setOrientation(LinearLayout.HORIZONTAL); bar.setGravity(Gravity.CENTER_VERTICAL);
+                bar.setPadding(px(20), px(36), px(14), px(14)); bar.setVisibility(View.GONE); bar.setBackgroundColor(0xFF17131F);
+                final TextView tv = new TextView(this);
+                tv.setText(msg); tv.setTextColor(0xFFFFFFFF); tv.setTextSize(15); tv.setLineSpacing(px(2), 1f);
+                bar.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                final Button bt = new Button(this); bt.setText("Cancelar"); bt.setAllCaps(false);
+                bt.setTextColor(0xFFFFFFFF); bt.setBackgroundColor(0xFFFF6A3D); bt.setPadding(px(20), px(8), px(20), px(8));
+                bar.addView(bt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                final WebView w = new WebView(this);
+                w.setBackgroundColor(0xFF0C0A14);
+                final WebSettings st = w.getSettings();
+                st.setJavaScriptEnabled(true); st.setDomStorageEnabled(true); st.setSupportMultipleWindows(false);
+                CookieManager.getInstance().setAcceptCookie(true);
+                CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+                box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                box.addView(w, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                root.addView(box, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                final Handler hd = new Handler(Looper.getMainLooper());
+                final boolean[] done = {false};
+                final int[] cleanN = {0};
+                final long t0 = System.currentTimeMillis();
+                final String[] page = {"", ""};
+                final Runnable[] check = new Runnable[1];
+                // deja solo la casilla sobre el fondo oscuro de la app
+                final String clean = "(function(){try{var b=document.body;if(!b)return;if(!document.getElementById('nxcf')){var s=document.createElement('style');s.id='nxcf';"
+                  + "s.textContent='html,body{background:#0c0a14!important;color:#eee!important;margin:0!important}body{min-height:100vh!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important}"
+                  + "img,footer,.footer,h1,h2,.h1,.h2,#challenge-body-text,.core-msg{display:none!important}.main-wrapper,.main-content{margin:0 auto!important;padding:0!important;display:flex!important;flex-direction:column!important;align-items:center!important}';"
+                  + "(document.head||document.documentElement).appendChild(s)}}catch(x){}})()";
+                final Fin finish = new Fin() {
+                  public void accept(String err) {
+                    if (done[0]) return;
+                    done[0] = true;
+                    webCancels.remove(id);
+                    JSONObject r = new JSONObject();
+                    try {
+                      r.put("title", page[0]); r.put("data", page[1]); r.put("url", String.valueOf(w.getUrl()));
+                      r.put("ua", st.getUserAgentString());
+                      String ck = CookieManager.getInstance().getCookie(url);
+                      r.put("cookie", ck == null ? "" : ck);
+                      if (err != null) r.put("error", err);
+                    } catch (Exception e) { }
+                    webReply(id, r);
+                    hd.post(new Runnable() { public void run() { try { root.removeView(box); w.stopLoading(); w.destroy(); } catch (Exception e) { } } });
+                  }
+                };
+                webCancels.put(id, new Runnable() { public void run() { finish.accept("cancelado"); } });
+                bt.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { finish.accept("cancelado"); } });
+                final Runnable hideBox = new Runnable() { public void run() {
+                  if (bar.getVisibility() != View.VISIBLE) return;
+                  bar.setVisibility(View.GONE); box.setElevation(0);
+                  try { root.removeView(box); root.addView(box, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)); } catch (Exception e) { }
+                } };
+                check[0] = new Runnable() { public void run() {
+                  if (done[0]) return;
+                  w.evaluateJavascript("(function(){var t=document.title||'',d=document.documentElement,h=d?d.outerHTML:'';var c=/just a moment|un momento|checking your browser|attention required/i.test(t)||/_cf_chl_opt|id=\"challenge-form|cf-turnstile-wrapper/i.test(h)||h.length<2000;return JSON.stringify([t,c?'':h,document.readyState||'',c?1:0])})()", new android.webkit.ValueCallback<String>() {
+                    public void onReceiveValue(String v) {
+                      if (done[0]) return;
+                      String title = "", html = "", rs = ""; boolean chal = true;
+                      try { JSONArray a = new JSONArray(new JSONArray("[" + v + "]").getString(0)); title = a.getString(0); html = a.getString(1); rs = a.optString(2, ""); chal = a.optInt(3, 1) == 1; } catch (Exception e) { }
+                      page[0] = title; page[1] = html;
+                      boolean loading = !chal && "loading".equals(rs);
+                      long el = System.currentTimeMillis() - t0;
+                      if (!chal) hideBox.run();
+                      if (chal || loading) {
+                        if (chal && cleanN[0] < 5) { cleanN[0]++; w.evaluateJavascript(clean, null); }
+                        if (chal && el > quiet && bar.getVisibility() != View.VISIBLE) {
+                          bar.setVisibility(View.VISIBLE); box.bringToFront(); box.setElevation(px(60));
+                          w.requestFocus();
+                        }
+                        hd.removeCallbacks(check[0]);
+                        if (el < tmo) hd.postDelayed(check[0], loading ? 400 : 800); else finish.accept("tiempo agotado");
+                        return;
+                      }
+                      finish.accept(null);
+                    }
+                  });
+                } };
+                w.setWebViewClient(new WebViewClient() {
+                  @Override public void onPageStarted(WebView v, String u, Bitmap f) { cleanN[0] = 0; if (bar.getVisibility() == View.VISIBLE) tv.setText("Verificado ✓ Cargando…"); }
+                  @Override public void onPageFinished(WebView v, String u) { hd.removeCallbacks(check[0]); hd.postDelayed(check[0], 300); }
+                  @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest q) {
+                    if (q != null && q.getUrl() != null && isAd(q.getUrl().getHost())) return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                    return super.shouldInterceptRequest(v, q);
+                  }
+                });
+                hd.postDelayed(new Runnable() { public void run() { if (!done[0]) finish.accept("tiempo agotado"); } }, tmo + 20000);
+                w.loadUrl(url);
+              } catch (Throwable e) {
+                JSONObject r = new JSONObject(); try { r.put("error", String.valueOf(e.getMessage())); } catch (Exception x) { }
+                webReply(id, r);
+              }
             }
 
             @Override
