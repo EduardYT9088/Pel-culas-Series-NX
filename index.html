@@ -937,14 +937,25 @@ const E={
 };
 // ---- direcciones alternas del catálogo: si una no responde, se prueba el resto a la vez ----
 const MIRRORS=["https://www.pelisplushd.la","https://pelisplushd.la","https://pelisplushd.to","https://www.pelisplushd.to","https://pelisplushd.mx","https://www.pelisplushd.mx","https://pelisplushd.nz","https://pelisplushd.lat","https://pelisplushd.do","https://pelisplushd.id","https://pelisplushd.video","https://pelisplus.to"];
-let mirrorJob=null,mirrorAt=0;
+let mirrorJob=null,mirrorAt=0,mirrorLog=[];
+// motivo corto y entendible de cada intento
+const whyNet=(e,html)=>{const m=String(e&&e.message||e||"");
+  if(/resolve|unknownhost|no address/i.test(m))return"no existe o tu internet la bloquea (DNS)";
+  if(/failed to connect|timeout|tard[oó]|timed out/i.test(m))return"no conecta (caído o bloqueado por tu internet)";
+  if(/reset|refused|closed|handshake|ssl|certificate/i.test(m))return"conexión cortada (posible bloqueo)";
+  if(/HTTP 403|HTTP 503|challenge|cloudflare/i.test(m))return"pide verificación anti-robots";
+  if(/HTTP 4\d\d|HTTP 5\d\d/.test(m))return"responde con error ("+m.match(/HTTP \d+/)[0]+")";
+  if(/sin catálogo/.test(m))return"responde, pero no es el catálogo";
+  return m.slice(0,70)||"error";};
 function findMirror(){
   if(mirrorJob&&Date.now()-mirrorAt<60000)return mirrorJob;
   mirrorAt=Date.now();
   const tried=[...new Set([BASE(),...MIRRORS])];
+  mirrorLog=[];
   mirrorJob=Promise.any(tried.map(async d=>{
-    const r=await http(d+"/peliculas",{ms:7000,full:true,fast:true});
-    if(posters(dom(r.text)).length<5)throw new Error("sin catálogo");
+    const host=d.replace(/^https?:\/\//,"");
+    let r;try{r=await http(d+"/peliculas",{ms:7000,full:true,fast:true})}catch(e){mirrorLog.push([host,whyNet(e)]);throw e}
+    if(posters(dom(r.text)).length<5){mirrorLog.push([host,/cf-challenge|just a moment|cf_chl|captcha/i.test(r.text)?"pide verificación anti-robots":"responde, pero no es el catálogo"]);throw new Error("sin catálogo")}
     let o=d;try{o=new URL(r.url||d).origin}catch(e){}
     return o;
   })).then(o=>{const old=BASE();S.dom=o;ls.set("tr_dom",o);if(o!==old)toast("Conectado con "+o.replace(/^https?:\/\/(www\.)?/,""));return o})
@@ -1072,7 +1083,8 @@ async function loadHome(){
   homeData={movies:get(0),series:get(1),more:get(2)};
   if(!homeData.movies.length&&!homeData.series.length&&!homeData.more.length){
     const msg=res.find(r=>r.status==="rejected")?.reason?.message||"El catálogo llegó vacío.";
-    v.innerHTML=topHome()+`<div style="padding-top:12vh">${emptyHTML(IC.wifi,"No pudimos cargar el catálogo",`${esc(String(msg).replace(/\s*from \/[\d.]+ \(port \d+\)/,"").replace(/after \d+ms/,""))}.`,`<button class="btn" id="retry">${IC.retry}Reintentar</button><button class="btn ghost" id="rset">Ajustes</button>`,"La app ya probó otras direcciones del sitio. Si sigue fallando, puede que tu internet bloquee el sitio: cambia de wifi a datos móviles (o al revés) y toca Reintentar.")}</div>`;
+    v.innerHTML=topHome()+`<div style="padding-top:12vh">${emptyHTML(IC.wifi,"No pudimos cargar el catálogo",`${esc(String(msg).replace(/\s*from \/[\d.]+ \(port \d+\)/,"").replace(/after \d+ms/,""))}.`,`<button class="btn" id="retry">${IC.retry}Reintentar</button><button class="btn ghost" id="rset">Ajustes</button>`,"La app ya probó otras direcciones del sitio. Si sigue fallando, puede que tu internet bloquee el sitio: cambia de wifi a datos móviles (o al revés) y toca Reintentar.")}
+    ${mirrorLog.length?`<details style="max-width:440px;margin:4px auto 0;padding:0 var(--gut);font-size:12.5px;color:var(--tx3)"><summary style="font-weight:800;color:var(--tx2);text-align:center;cursor:pointer">Ver qué pasó con cada dirección</summary><ul style="margin:10px 0 0 16px;line-height:1.7">${mirrorLog.map(([h,w])=>`<li><b style="color:var(--tx2)">${esc(h)}</b>: ${esc(w)}</li>`).join("")}</ul><p style="margin-top:8px">Conexión: ${navigator.connection&&navigator.connection.type?esc(navigator.connection.type):"desconocida"}</p></details>`:""}</div>`;
     bindTop();$("#retry").onclick=()=>{mirrorJob=null;loadHome()};$("#rset").onclick=()=>tab("set");return;
   }
   feature=homeData.movies.find(i=>i.poster)||homeData.series.find(i=>i.poster)||null;
