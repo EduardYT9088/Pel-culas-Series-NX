@@ -552,11 +552,11 @@ const UAFF="Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:143.0) Gecko/20100101 F
 const DEF_DOM="https://www.pelisplushd.la";
 const BASE=()=>(S.dom||DEF_DOM).replace(/\/+$/,"");
 const CAPH=(window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp)||null;
-async function http(url,{referer,ua=UA,ms=15000,full=false}={}){
+async function http(url,{referer,ua=UA,ms=15000,full=false,fast=false}={}){
   const h={"Accept":"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8","Accept-Language":"es-ES,es;q=0.9,en;q=0.8","User-Agent":ua};
   if(referer)h.Referer=referer;
   if(CAPH){ // red nativa: sin CORS
-    const ct=Math.max(ms,15000),rt=Math.max(ms,20000); // como Animes Nexora: la red móvil a veces tarda en conectar
+    const ct=fast?ms:Math.max(ms,15000),rt=fast?ms+4000:Math.max(ms,20000); // como Animes Nexora: la red móvil a veces tarda en conectar
     const r=await Promise.race([CAPH.get({url,headers:h,responseType:"text",connectTimeout:ct,readTimeout:rt}),new Promise((_,j)=>setTimeout(()=>j(Object.assign(new Error("tardó demasiado en responder"),{name:"AbortError"})),ct+rt))]);
     if(r.status<200||r.status>=400)throw new Error("HTTP "+r.status);
     const tx=typeof r.data==="string"?r.data:JSON.stringify(r.data);
@@ -943,7 +943,7 @@ function findMirror(){
   mirrorAt=Date.now();
   const tried=[...new Set([BASE(),...MIRRORS])];
   mirrorJob=Promise.any(tried.map(async d=>{
-    const r=await http(d+"/peliculas",{ms:9000,full:true});
+    const r=await http(d+"/peliculas",{ms:7000,full:true,fast:true});
     if(posters(dom(r.text)).length<5)throw new Error("sin catálogo");
     let o=d;try{o=new URL(r.url||d).origin}catch(e){}
     return o;
@@ -952,15 +952,27 @@ function findMirror(){
   return mirrorJob;
 }
 const netFail=e=>e&&(e.name==="AbortError"||e instanceof TypeError||/failed to connect|timeout|tard[oó]|unable to resolve|unknownhost|connection|reset|refused|HTTP 5\d\d|HTTP 403|HTTP 52\d|sin catálogo/i.test(String(e.message||"")));
-async function api(path,retried){
-  try{return await api0(path)}
-  catch(e){
-    const p=path.split("?")[0];
-    if(retried||p==="/resolve"||!netFail(e))throw e;
-    const old=BASE();await findMirror();
-    if(BASE()===old)throw e;
-    return api(path,true);
-  }
+// la dirección guardada y las alternas compiten: si la guardada no contesta en 6 s, se buscan otras a la vez
+let mirrorNote=null;
+function api(path){
+  const p=path.split("?")[0];
+  if(p==="/resolve")return api0(path);
+  return new Promise((res,rej)=>{
+    let done=false,primErr=null,mirErr=null,mirStarted=false,mirSame=false;
+    const ok=v=>{if(!done){done=true;clearTimeout(t);res(v)}};
+    const bad=e=>{if(!done){done=true;clearTimeout(t);rej(e)}};
+    const startMirror=()=>{
+      if(mirStarted||done)return;mirStarted=true;
+      const old=BASE();if(mirrorNote)mirrorNote();
+      findMirror().then(()=>{
+        if(done)return;
+        if(BASE()===old){mirSame=true;if(primErr)bad(primErr);return} // la misma dirección: se espera su respuesta
+        api0(path).then(ok,e=>{mirErr=e;if(primErr)bad(e)});
+      },e=>{mirErr=e;bad(primErr&&!netFail(primErr)?primErr:e)}); // también se probó la dirección guardada: no hay que esperar más
+    };
+    const t=setTimeout(startMirror,6000);
+    api0(path).then(ok,e=>{primErr=e;if(!netFail(e))return bad(e);if(!mirStarted)startMirror();else if(mirErr||mirSame)bad(mirErr||e)});
+  });
 }
 async function api0(path){
   const [p,qs]=path.split("?"),q=new URLSearchParams(qs||"");
@@ -1051,7 +1063,11 @@ async function loadHome(){
   const v=$("#v-home");
   v.innerHTML=topHome()+`<div class="feat skel"></div><section class="hsec"><div class="sh2"><div><div class="sk-line skel" style="width:70px;margin:0"></div><div class="sk-line skel" style="width:170px;height:18px"></div></div></div>${skelRail(5)}</section>`;
   bindTop();
+  v.insertAdjacentHTML("beforeend",`<p class="dim" id="hstat" style="text-align:center;padding:26px var(--gut);font-size:13.5px;font-weight:600"></p>`);
+  mirrorNote=()=>{const h=$("#hstat");if(h)h.textContent="El sitio tarda en responder… probando otras direcciones del catálogo"};
+  const slow=setTimeout(()=>{const h=$("#hstat");if(h&&!h.textContent)h.textContent="Conectando con el catálogo…"},3000);
   const res=await Promise.allSettled([api("/catalog?type=movie&page=1"),api("/catalog?type=series&page=1"),api("/catalog?type=movie&page=2")]);
+  clearTimeout(slow);mirrorNote=null;
   const get=i=>res[i].status==="fulfilled"?reg(res[i].value.items||[]):[];
   homeData={movies:get(0),series:get(1),more:get(2)};
   if(!homeData.movies.length&&!homeData.series.length&&!homeData.more.length){
